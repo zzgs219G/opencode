@@ -133,8 +133,10 @@ jobs:
           DIR="$(cd "$(dirname "$0")/../.." && pwd)"
           TARGET="$PREFIX/opt/opencode-termux"
           mkdir -p "$PREFIX/opt" "$PREFIX/bin"
-          rm -rf "$TARGET"
-          cp -a "$DIR" "$TARGET"
+          if [ "$DIR" != "$TARGET" ]; then
+            rm -rf "$TARGET"
+            cp -a "$DIR" "$TARGET"
+          fi
           ln -sf "$TARGET/bin/opencode" "$PREFIX/bin/opencode"
           echo "installed: $TARGET/bin/opencode"
           "$TARGET/bin/opencode" --version
