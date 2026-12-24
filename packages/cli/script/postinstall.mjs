@@ -14,7 +14,9 @@ const command = Object.keys(packageJson.bin ?? {})[0]
 if (!command) throw new Error("OpenCode package does not declare a binary")
 const sourceCommand = packageJson.opencodeSourceBinary ?? command
 
-const platform = { darwin: "darwin", linux: "linux", win32: "windows" }[os.platform()] ?? os.platform()
+const rawPlatform = os.platform()
+// Termux reports "android" but its userland is Linux, and only the musl Linux binary runs under its Bionic libc setup.
+const platform = { darwin: "darwin", linux: "linux", win32: "windows", android: "linux" }[rawPlatform] ?? rawPlatform
 const nodeArch = { x64: "x64", arm64: "arm64", arm: "arm" }[os.arch()] ?? os.arch()
 // x64 Node runs emulated on Windows ARM64, but PROCESSOR_IDENTIFIER still names the host CPU.
 const arch =
@@ -73,6 +75,8 @@ function supportsAvx2() {
 
 function isMusl() {
   if (platform !== "linux") return false
+  // Android/Termux ships no ldd and runs the musl build against its own loader setup.
+  if (rawPlatform === "android") return true
   try {
     if (fs.existsSync("/etc/alpine-release")) return true
     const result = childProcess.spawnSync("ldd", ["--version"], { encoding: "utf8" })

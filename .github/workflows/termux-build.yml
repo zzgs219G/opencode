@@ -1,0 +1,142 @@
+name: termux-build
+
+# Builds the linux-arm64-musl CLI (the one Termux runs under its Bionic userland) and publishes a
+# self-contained Termux archive: the opencode binary + the Alpine musl loader/libs it links against
+# + an opencode wrapper that clears Termux's LD_PRELOAD and sets the musl loader path.
+#
+# The official release.yml cannot run on a fork: its `plan` job is gated on
+# github.repository == 'anomalyco/opencode'. This workflow does the same build for one target only.
+
+on:
+  workflow_dispatch:
+    inputs:
+      skip_web_ui:
+        description: "Build without the Rune Web UI bundle (faster, headless)"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Check out
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Bun
+        uses: ./.github/actions/setup-bun
+        with:
+          bun-version: 1.4.4
+          cache: "true"
+          install-flags: "--os=* --cpu=* --libc=*"
+
+      - name: Build linux-arm64-musl CLI
+        working-directory: packages/cli
+        env:
+          OPENCODE_TARGET: linux-arm64-musl
+          BUN_COMPILE_RELEASE: bun-v1.4.4
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          bun run script/build.ts --skip-install ${{ inputs.skip_web_ui && '--skip-web-ui' || '' }}
+          rm -rf dist/.bun
+
+      - name: Verify binary
+        working-directory: packages/cli
+        run: |
+          ls -la dist/cli-linux-arm64-musl/bin/
+          file dist/cli-linux-arm64-musl/bin/opencode
+          readelf -l dist/cli-linux-arm64-musl/bin/opencode | grep -i interp || true
+          readelf -d dist/cli-linux-arm64-musl/bin/opencode | grep -E 'NEEDED|RPATH|RUNPATH' || true
+
+      - name: Fetch Alpine musl runtime
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/musl"
+          cd "$RUNNER_TEMP/musl"
+          BASE=https://dl-cdn.alpinelinux.org/alpine/latest-stable/main/aarch64
+          # Resolve the current package filenames from the directory index.
+          index=$(curl -fsSL "$BASE/")
+          for pkg in musl libstdc++ libgcc; do
+            file=$(printf '%s' "$index" | grep -oE "${pkg//+/\\+}-[0-9][^\"]*\.apk" | head -1)
+            echo "fetching $pkg -> $file"
+            curl -fsSL -O "$BASE/$file"
+            tar -xzf "$file" 2>/dev/null || true
+          done
+          find . -name '*.so*' -o -name 'ld-musl*' | sort
+
+      # Smoke test on the runner: run the arm64 musl binary under qemu-user with the same Alpine
+      # loader/libs the Termux bundle ships. Proves the binary starts without a real Termux device.
+      - name: Smoke test under qemu-user
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq qemu-user-static >/dev/null
+          root="$RUNNER_TEMP/muslroot"
+          rm -rf "$root"
+          mkdir -p "$root/lib"
+          cp "$RUNNER_TEMP/musl/lib/ld-musl-aarch64.so.1" "$root/lib/"
+          ln -sf ld-musl-aarch64.so.1 "$root/lib/libc.musl-aarch64.so.1"
+          cp -L "$RUNNER_TEMP/musl/usr/lib/libstdc++.so.6" "$root/lib/"
+          cp -L "$RUNNER_TEMP/musl/usr/lib/libgcc_s.so.1" "$root/lib/"
+          out=$(qemu-aarch64-static -L "$root" packages/cli/dist/cli-linux-arm64-musl/bin/opencode --version)
+          echo "version output: $out"
+          echo "$out" | grep -q 'opencode v'
+
+      - name: Assemble Termux tarball
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/opencode-termux"
+          rm -rf "$out"
+          mkdir -p "$out/bin" "$out/lib" "$out/share/opencode-termux"
+          cp packages/cli/dist/cli-linux-arm64-musl/bin/opencode "$out/bin/opencode.real"
+          chmod 755 "$out/bin/opencode.real"
+
+          # Runtime libs from Alpine (musl loader + libc alias + libstdc++ + libgcc).
+          cp "$RUNNER_TEMP/musl/lib/ld-musl-aarch64.so.1" "$out/lib/"
+          cp -L "$RUNNER_TEMP/musl/lib/libc.musl-aarch64.so.1" "$out/lib/libc.musl-aarch64.so.1"
+          cp -L "$RUNNER_TEMP/musl/usr/lib/libstdc++.so.6" "$out/lib/libstdc++.so.6"
+          cp -L "$RUNNER_TEMP/musl/usr/lib/libgcc_s.so.1" "$out/lib/libgcc_s.so.1"
+
+          cat > "$out/bin/opencode" <<'EOF'
+          #!/data/data/com.termux/files/usr/bin/sh
+          # Termux launcher for the official linux-arm64-musl OpenCode build.
+          # Termux's LD_PRELOAD (libtermux-exec) is glibc/bionic-specific and breaks the musl loader,
+          # so it is cleared here. OPENCODE_HOME lets the bundle live anywhere.
+          SELF="$0"
+          while [ -L "$SELF" ]; do SELF="$(readlink "$SELF")"; done
+          DIR="$(cd "$(dirname "$SELF")/.." && pwd)"
+          exec env -u LD_PRELOAD "$DIR/lib/ld-musl-aarch64.so.1" \
+            --library-path "$DIR/lib" "$DIR/bin/opencode.real" "$@"
+          EOF
+          chmod 755 "$out/bin/opencode"
+
+          cat > "$out/share/opencode-termux/README.txt" <<'EOF'
+          OpenCode for Termux (linux-arm64-musl build)
+          Layout: bin/opencode (wrapper), bin/opencode.real, lib/* (Alpine musl runtime)
+          Install: tar -xzf opencode-termux.tar.gz -C "$PREFIX/opt"
+                   ln -sf "$PREFIX/opt/opencode-termux/bin/opencode" "$PREFIX/bin/opencode"
+          Run:     opencode --version
+          EOF
+
+          tar -C "$RUNNER_TEMP" --mtime=@0 --owner=0 --group=0 --numeric-owner \
+            -czf "$RUNNER_TEMP/opencode-termux.tar.gz" opencode-termux
+          sha256sum "$RUNNER_TEMP/opencode-termux.tar.gz" > "$RUNNER_TEMP/SHA256SUMS"
+          cat "$RUNNER_TEMP/SHA256SUMS"
+
+      - name: Upload Termux tarball
+        uses: actions/upload-artifact@v4
+        with:
+          name: opencode-termux-arm64
+          path: |
+            ${{ runner.temp }}/opencode-termux.tar.gz
+            ${{ runner.temp }}/SHA256SUMS
+          retention-days: 14

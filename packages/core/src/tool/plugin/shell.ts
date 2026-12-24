@@ -49,7 +49,9 @@ const OS =
       ? "Windows"
       : process.platform === "linux"
         ? "Linux"
-        : process.platform
+        : process.platform === "android"
+          ? "Android"
+          : process.platform
 const description = (shell?: string, codeMode = false) =>
   [
     "Execute a shell command and return its output.",

@@ -8,7 +8,9 @@ export function describeOS() {
         ? "Windows"
         : process.platform === "linux"
           ? "Linux"
-          : process.platform
+          : process.platform === "android"
+            ? "Android"
+            : process.platform
   // Under emulation on Windows ARM64, process.arch reads x64 but PROCESSOR_IDENTIFIER still names the ARM host.
   const emulated =
     process.platform === "win32" && process.arch === "x64" && process.env.PROCESSOR_IDENTIFIER?.startsWith("ARM")
