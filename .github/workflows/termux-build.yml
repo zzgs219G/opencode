@@ -100,7 +100,15 @@ jobs:
           cp packages/cli/dist/cli-linux-arm64-musl/bin/opencode "$out/bin/opencode.real"
           chmod 755 "$out/bin/opencode.real"
 
-          # Runtime libs from Alpine (musl loader + libc alias + libstdc++ + libgcc).
+          # Point the binary at the musl loader it ships with, so /proc/self/exe stays the real binary
+          # (launching through the loader directly makes the CLI respawn the loader as the server).
+          # The interpreter path is the fixed Termux install location: $PREFIX/opt/opencode-termux.
+          sudo apt-get install -y -qq patchelf >/dev/null
+          patchelf --set-interpreter /data/data/com.termux/files/usr/opt/opencode-termux/lib/ld-musl-aarch64.so.1 \
+            --set-rpath '$ORIGIN/../lib' "$out/bin/opencode.real"
+          readelf -l "$out/bin/opencode.real" | grep -i interp || true
+          readelf -d "$out/bin/opencode.real" | grep -E 'RPATH|RUNPATH' || true
+
           cp "$RUNNER_TEMP/musl/lib/ld-musl-aarch64.so.1" "$out/lib/"
           cp -L "$RUNNER_TEMP/musl/lib/libc.musl-aarch64.so.1" "$out/lib/libc.musl-aarch64.so.1"
           cp -L "$RUNNER_TEMP/musl/usr/lib/libstdc++.so.6" "$out/lib/libstdc++.so.6"
@@ -108,23 +116,37 @@ jobs:
 
           cat > "$out/bin/opencode" <<'EOF'
           #!/data/data/com.termux/files/usr/bin/sh
-          # Termux launcher for the official linux-arm64-musl OpenCode build.
-          # Termux's LD_PRELOAD (libtermux-exec) is glibc/bionic-specific and breaks the musl loader,
-          # so it is cleared here. OPENCODE_HOME lets the bundle live anywhere.
+          # Termux launcher for the OpenCode linux-arm64-musl build.
+          # Termux's LD_PRELOAD (libtermux-exec) is Bionic-specific and breaks the musl loader, so clear it.
           SELF="$0"
           while [ -L "$SELF" ]; do SELF="$(readlink "$SELF")"; done
           DIR="$(cd "$(dirname "$SELF")/.." && pwd)"
-          exec env -u LD_PRELOAD "$DIR/lib/ld-musl-aarch64.so.1" \
-            --library-path "$DIR/lib" "$DIR/bin/opencode.real" "$@"
+          exec env -u LD_PRELOAD "$DIR/bin/opencode.real" "$@"
           EOF
           chmod 755 "$out/bin/opencode"
+
+          cat > "$out/share/opencode-termux/install.sh" <<'EOF'
+          #!/data/data/com.termux/files/usr/bin/sh
+          # Installs the bundled OpenCode into $PREFIX/opt/opencode-termux and links $PREFIX/bin/opencode.
+          set -eu
+          PREFIX="${PREFIX:-/data/data/com.termux/files/usr}"
+          DIR="$(cd "$(dirname "$0")/../.." && pwd)"
+          TARGET="$PREFIX/opt/opencode-termux"
+          mkdir -p "$PREFIX/opt" "$PREFIX/bin"
+          rm -rf "$TARGET"
+          cp -a "$DIR" "$TARGET"
+          ln -sf "$TARGET/bin/opencode" "$PREFIX/bin/opencode"
+          echo "installed: $TARGET/bin/opencode"
+          "$TARGET/bin/opencode" --version
+          EOF
+          chmod 755 "$out/share/opencode-termux/install.sh"
 
           cat > "$out/share/opencode-termux/README.txt" <<'EOF'
           OpenCode for Termux (linux-arm64-musl build)
           Layout: bin/opencode (wrapper), bin/opencode.real, lib/* (Alpine musl runtime)
-          Install: tar -xzf opencode-termux.tar.gz -C "$PREFIX/opt"
-                   ln -sf "$PREFIX/opt/opencode-termux/bin/opencode" "$PREFIX/bin/opencode"
+          Install: sh share/opencode-termux/install.sh
           Run:     opencode --version
+          The binary expects to live at $PREFIX/opt/opencode-termux (its interpreter is that path).
           EOF
 
           tar -C "$RUNNER_TEMP" --mtime=@0 --owner=0 --group=0 --numeric-owner \
