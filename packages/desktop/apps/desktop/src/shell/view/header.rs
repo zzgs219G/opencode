@@ -352,7 +352,10 @@ fn header_in_with_toggle(
                             .label(t!("rune.session.header.openParent", title = title_of(ancestor)))
                             .help(title_of(ancestor))
                             .h(28.0)
-                            .px(6.0)
+                            // Without a project there is no slash before the lineage, so the first crumb
+                            // takes the title's 4 pt start padding to keep the parent's title in place.
+                            .pl(if proj.is_none() && idx == 0 { 4.0 } else { 6.0 })
+                            .pr(6.0)
                             .max_w(200.0)
                             .radius(6.0)
                             .shrink()
@@ -542,7 +545,9 @@ fn header_actions_ctx(s: &App, reserve_side: bool, inset_end: f32, has_status: b
         has_status,
         has_find,
         plugins::version(s),
-        crate::plugin_host::header_surfaces_version(s),
+        // Key on registered `session.header` slots rather than `header_surfaces_version` so live
+        // slot updates re-render in place without resetting a settled `HeaderFit` back to `Full`.
+        plugins::header_slots_hash(s),
     )
         .hash(&mut h);
     h.finish().max(1)
