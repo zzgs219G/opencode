@@ -99,6 +99,10 @@ This is used internally and can be invoked using `@general` in messages.
 
 Learn more about [agents](https://opencode.ai/docs/agents).
 
+### Termux (Android)
+
+This fork carries Android/Termux support on the `termux-support` branch. See [TERMUX.md](./TERMUX.md) for terminal keyboard setup (`KEYBOARD` extra key), input method notes and known caveats.
+
 ### Documentation
 
 For more info on how to configure OpenCode, [**head over to our docs**](https://opencode.ai/docs).
