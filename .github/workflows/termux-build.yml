@@ -8,15 +8,22 @@ name: termux-build
 # github.repository == 'anomalyco/opencode'. This workflow does the same build for one target only.
 
 on:
+  push:
+    tags:
+      - "v*-termux*"
   workflow_dispatch:
     inputs:
       skip_web_ui:
         description: "Build without the Rune Web UI bundle (faster, headless)"
         type: boolean
         default: true
+      version:
+        description: "Version override, such as 2.7.0-termux.1 (tags provide this automatically)"
+        type: string
+        default: ""
 
 permissions:
-  contents: read
+  contents: write
 
 defaults:
   run:
@@ -32,6 +39,16 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Resolve version
+        env:
+          VERSION_INPUT: ${{ inputs.version }}
+        run: |
+          version="$VERSION_INPUT"
+          if [ -z "$version" ] && [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            version="${GITHUB_REF_NAME#v}"
+          fi
+          echo "OPENCODE_VERSION=$version" >> "$GITHUB_ENV"
+
       - name: Set up Bun
         uses: ./.github/actions/setup-bun
         with:
@@ -43,6 +60,7 @@ jobs:
         working-directory: packages/cli
         env:
           OPENCODE_TARGET: linux-arm64-musl
+          OPENCODE_CHANNEL: termux-support
           BUN_COMPILE_RELEASE: bun-v1.4.4
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -164,3 +182,21 @@ jobs:
             ${{ runner.temp }}/opencode-termux.tar.gz
             ${{ runner.temp }}/SHA256SUMS
           retention-days: 14
+
+      - name: Publish GitHub release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="$GITHUB_REF_NAME"
+          gh release create "$tag" \
+            "$RUNNER_TEMP/opencode-termux.tar.gz" \
+            "$RUNNER_TEMP/SHA256SUMS" \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "OpenCode ${tag} (Termux)" \
+            --notes "Termux (Android arm64) build of the termux-support branch at ${tag}.
+
+          Includes opencode-termux.tar.gz (bundled musl binary, runtime and installer) and SHA256SUMS.
+
+          Install: tar -xzf opencode-termux.tar.gz && sh opencode-termux/share/opencode-termux/install.sh"
