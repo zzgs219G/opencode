@@ -64,7 +64,7 @@ jobs:
           BUN_COMPILE_RELEASE: bun-v1.4.4
           GH_TOKEN: ${{ github.token }}
         run: |
-          bun run script/build.ts --skip-install ${{ inputs.skip_web_ui && '--skip-web-ui' || '' }}
+          bun run script/build.ts --skip-install ${{ (github.event_name != 'workflow_dispatch' || inputs.skip_web_ui) && '--skip-web-ui' || '' }}
           rm -rf dist/.bun
 
       - name: Verify binary
